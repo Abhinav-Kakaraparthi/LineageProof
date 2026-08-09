@@ -24,7 +24,7 @@ def test_collects_negative_billing_evidence(tmp_path):
         source_table="raw_patients",
         condition_sql="billing_amount < 0",
         sample_columns=["name", "billing_amount"],
-	impact_fields=["billing_amount"],
+        impact_fields=["billing_amount"],
         affected_branch="mart_billing",
         unaffected_branch="mart_demographics",
         target_urn="urn:test",

@@ -9,10 +9,11 @@ The demo answers a practical question: **when a source table is corrupted, which
 LineageProof does not treat DataHub as a search box. It uses the official MCP server to:
 
 1. Search the catalog.
-2. Read the affected entity, ownership, tags, glossary terms, and schema.
+2. Read the affected entity, ownership, tags, and glossary terms.
 3. Traverse upstream lineage up to three hops.
-4. Link the evidence to the exact affected asset.
-5. Write the human-approved verification back as a DataHub document.
+4. Compare affected and protected branch schemas with `list_schema_fields`.
+5. Link the evidence to the exact affected asset.
+6. Write the human-approved verification back as a DataHub document.
 
 That final writeback makes the decision durable context for the next person or agent.
 
@@ -27,6 +28,18 @@ Every result is a named, versioned, falsifiable claim:
 
 The LLM never calculates the final confidence score and never receives direct write authority.
 
+```mermaid
+flowchart TD
+    A["SQLite violation evidence"] --> D["Investigator"]
+    B["DataHub lineage"] --> D
+    C["DataHub schema boundary"] --> D
+    D --> E["Skeptic challenge"]
+    E --> F["Arbiter decision"]
+    F --> G{"Human approval"}
+    G -->|Approved| H["DataHub document writeback"]
+    G -->|Rejected| I["No mutation"]
+```
+
 ## Demo dataset
 
 The project uses DataHub's official Apache-compatible healthcare sample: approximately 55,500 synthetic patient records arranged as a forking pipeline.
@@ -38,6 +51,16 @@ raw_patients -> staging_patients -> mart_billing
 
 Planted incidents include negative billing, impossible ages, null names, and swapped dates. Source data is opened in SQLite read-only mode.
 
+The main demo produced a verified result from the committed sample database:
+
+- **1,215 / 55,500** negative billing rows detected by live SQL.
+- DataHub lineage traced `raw_patients -> staging_patients -> mart_billing`.
+- DataHub schemas proved `billing_amount` exists in `mart_billing` but not `mart_demographics`.
+- The Arbiter selected `HALT_AFFECTED_BRANCH` with **98.1%** deterministic confidence.
+- Human-approved `save_document` writeback persisted the analysis and linked it to `mart_billing`.
+
+See [`examples/sample-investigation.json`](examples/sample-investigation.json) for a machine-readable sample.
+
 ## Prerequisites
 
 - Windows, macOS, or Linux
@@ -45,6 +68,7 @@ Planted incidents include negative billing, impossible ages, null names, and swa
 - Python 3.11 or 3.12
 - Ollama with `gemma3:latest`
 - DataHub Core 1.7.0
+- DataHub MCP Server 0.5.3 (installed automatically through `uvx`)
 
 ## 1. Start DataHub Core
 
@@ -53,6 +77,7 @@ python -m venv .venv
 # Windows: .\.venv\Scripts\Activate.ps1
 # macOS/Linux: source .venv/bin/activate
 pip install -r requirements-dev.txt
+ollama pull gemma3:latest
 datahub docker quickstart
 ```
 

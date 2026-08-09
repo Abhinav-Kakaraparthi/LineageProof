@@ -148,8 +148,12 @@ if payload := st.session_state.get("result"):
     m1, m2, m3, m4 = st.columns(4)
     m1.metric("Confidence", f"{result.confidence:.1%}")
     m2.metric("Affected rows", f"{result.sql_evidence.affected_rows:,}")
-    m3.metric("Halt", result.affected_asset)
-    m4.metric("Keep running", result.protected_asset)
+    if result.decision == "HALT_AFFECTED_BRANCH":
+        m3.metric("Halt", result.affected_asset)
+        m4.metric("Keep running", result.protected_asset)
+    else:
+        m3.metric("Action", "No automatic halt")
+        m4.metric("Reason", "Scope not proven")
 
     st.markdown("### Agent collision")
     for finding in [result.investigator, result.skeptic, result.arbiter]:
