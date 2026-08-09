@@ -1,0 +1,16 @@
+{
+  "axiom_id": "LP-NEGATIVE-BILLING-001",
+  "version": 1,
+  "title": "Negative billing amounts",
+  "status": "VERIFIED",
+  "confidence": 0.97,
+  "decision": "HALT_AFFECTED_BRANCH",
+  "affected_asset": "mart_billing",
+  "protected_asset": "mart_demographics",
+  "falsification_condition": "Disproved if no raw billing amount is below zero.",
+  "provenance": [
+    "Read-only SQLite assertion",
+    "DataHub MCP entity metadata",
+    "DataHub MCP upstream lineage"
+  ]
+}

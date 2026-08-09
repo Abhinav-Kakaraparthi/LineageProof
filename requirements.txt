@@ -1,0 +1,7 @@
+acryl-datahub[sqlalchemy]==1.7.0
+httpx>=0.28,<1
+mcp>=1.29,<2
+pydantic>=2.11,<3
+python-dotenv>=1.2,<2
+streamlit>=1.61,<2
+uv>=0.12,<1
