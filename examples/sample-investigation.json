@@ -1,0 +1,31 @@
+{
+  "axiom_id": "LP-NEGATIVE-BILLING-001",
+  "version": 1,
+  "title": "Negative billing amounts",
+  "status": "VERIFIED",
+  "confidence": 0.981,
+  "decision": "HALT_AFFECTED_BRANCH",
+  "affected_rows": 1215,
+  "total_rows": 55500,
+  "affected_rate": 0.0219,
+  "affected_asset": "mart_billing",
+  "protected_asset": "mart_demographics",
+  "falsification_condition": "Disproved if no raw billing amount is below zero.",
+  "provenance": [
+    "Read-only SQLite assertion: billing_amount < 0",
+    "DataHub MCP entity metadata",
+    "DataHub MCP upstream lineage",
+    "DataHub MCP affected/protected schema comparison"
+  ],
+  "agent_verdicts": {
+    "investigator": "INCIDENT_CONFIRMED",
+    "skeptic": "CLAIM_SURVIVES_CHALLENGE",
+    "arbiter": "SELECTIVE_HALT"
+  },
+  "schema_scope": {
+    "impact_field": "billing_amount",
+    "present_in": "mart_billing",
+    "absent_from": "mart_demographics",
+    "proven": true
+  }
+}
