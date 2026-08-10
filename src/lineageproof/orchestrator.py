@@ -41,6 +41,14 @@ def calculate_confidence(
     return round(max(0.0, min(1.0, score)), 3)
 
 
+def quarantine_allowed(result: VerificationResult) -> bool:
+    return (
+        result.status == "VERIFIED"
+        and result.decision == "HALT_AFFECTED_BRANCH"
+        and result.sql_evidence.affected_rows > 0
+    )
+
+
 async def investigate(scenario_key: str, settings: Settings) -> VerificationResult:
     scenario = SCENARIOS[scenario_key]
     evidence = collect_sql_evidence(settings.healthcare_db_path, scenario)
@@ -103,6 +111,18 @@ async def investigate(scenario_key: str, settings: Settings) -> VerificationResu
 
 def verification_markdown(result: VerificationResult) -> str:
     evidence = result.sql_evidence
+    if quarantine_allowed(result):
+        approved_action = (
+            f"Apply the DataHub quarantine tag to `{result.affected_asset}` and preserve "
+            f"`{result.protected_asset}`. The tag is a machine-readable governance signal; "
+            "source rows remain read-only."
+        )
+    else:
+        approved_action = (
+            "Persist this investigation as context only. Do not apply a quarantine tag "
+            "because the selective impact boundary was not proven."
+        )
+
     return f"""# {result.axiom_id}: {result.title}
 
 **Status:** {result.status}
@@ -115,6 +135,10 @@ def verification_markdown(result: VerificationResult) -> str:
 - Affected branch: `{result.affected_asset}`
 - Protected branch: `{result.protected_asset}`
 - SQL check: `{evidence.query}`
+
+## Approved DataHub action
+
+{approved_action}
 
 ## Kill surface
 
@@ -141,9 +165,11 @@ _Prepared by LineageProof for explicit human-approved DataHub writeback._
 async def writeback(result: VerificationResult, settings: Settings) -> Any:
     scenario = SCENARIOS[result.sql_evidence.scenario_key]
     client = DataHubMCPClient(settings)
-    return await client.save_verification_document(
+    tag_urn = settings.quarantine_tag_urn if quarantine_allowed(result) else None
+    return await client.write_verification(
         title=f"{result.axiom_id}: {result.title}",
         content=verification_markdown(result),
         target_urn=scenario.target_urn,
         topics=["lineageproof", "data-quality", result.status.lower()],
+        quarantine_tag_urn=tag_urn,
     )

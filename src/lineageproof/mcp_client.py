@@ -56,6 +56,14 @@ class DataHubMCPClient:
                 blocks.append(str(block))
         return blocks[0] if len(blocks) == 1 else blocks
 
+    @staticmethod
+    def _require_success(operation: str, payload: Any) -> Any:
+        if isinstance(payload, dict) and payload.get("success") is False:
+            raise RuntimeError(f"DataHub MCP {operation} failed: {payload}")
+        if isinstance(payload, str) and payload.lower().startswith("error"):
+            raise RuntimeError(f"DataHub MCP {operation} failed: {payload}")
+        return payload
+
     async def collect_context(
         self, target_urn: str, protected_urn: str
     ) -> dict[str, Any]:
@@ -92,21 +100,47 @@ class DataHubMCPClient:
                 "available_tools": sorted(tools),
             }
 
-    async def save_verification_document(
+    async def write_verification(
         self,
         *,
         title: str,
         content: str,
         target_urn: str,
         topics: list[str],
-    ) -> Any:
+        quarantine_tag_urn: str | None,
+    ) -> dict[str, Any]:
+        """Apply the approved governance action and persist its evidence.
+
+        VERIFIED selective-halt results receive the quarantine tag. Other
+        results are recorded as documents without changing the asset's tags.
+        Both operations share one MCP session to reduce Windows stdio churn.
+        """
         if not self.settings.mutation_enabled:
             raise RuntimeError("MCP mutation tools are disabled")
+
         async with self.session() as session:
             tools = {tool.name for tool in (await session.list_tools()).tools}
-            if "save_document" not in tools:
-                raise RuntimeError("save_document is not available from the MCP server")
-            result = await session.call_tool(
+            required = {"save_document"}
+            if quarantine_tag_urn:
+                required.add("add_tags")
+            missing = required - tools
+            if missing:
+                raise RuntimeError(f"Missing DataHub MCP mutation tools: {sorted(missing)}")
+
+            quarantine_result: Any = None
+            if quarantine_tag_urn:
+                raw_quarantine = await session.call_tool(
+                    "add_tags",
+                    {
+                        "tag_urns": [quarantine_tag_urn],
+                        "entity_urns": [target_urn],
+                    },
+                )
+                quarantine_result = self._require_success(
+                    "add_tags", self._content(raw_quarantine)
+                )
+
+            raw_document = await session.call_tool(
                 "save_document",
                 {
                     "document_type": "Analysis",
@@ -116,4 +150,13 @@ class DataHubMCPClient:
                     "related_assets": [target_urn],
                 },
             )
-            return self._content(result)
+            document_result = self._require_success(
+                "save_document", self._content(raw_document)
+            )
+            return {
+                "success": True,
+                "quarantine_applied": quarantine_tag_urn is not None,
+                "quarantine_tag_urn": quarantine_tag_urn,
+                "quarantine": quarantine_result,
+                "document": document_result,
+            }
