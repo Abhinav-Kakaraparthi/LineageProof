@@ -27,5 +27,13 @@
     "present_in": "mart_billing",
     "absent_from": "mart_demographics",
     "proven": true
+  },
+  "approved_action": {
+    "human_approved": true,
+    "mcp_tools": ["add_tags", "save_document"],
+    "quarantine_tag_urn": "urn:li:tag:LineageProofQuarantined",
+    "tagged_asset": "mart_billing",
+    "protected_asset": "mart_demographics",
+    "source_rows_modified": false
   }
 }

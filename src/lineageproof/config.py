@@ -26,6 +26,10 @@ class Settings:
     ollama_model: str = os.getenv("OLLAMA_MODEL", "gemma3:latest")
     mcp_command: str = os.getenv("MCP_COMMAND", shutil.which("uvx") or "uvx")
     mcp_package: str = os.getenv("MCP_PACKAGE", "mcp-server-datahub@0.5.3")
+    quarantine_tag_urn: str = os.getenv(
+        "LINEAGEPROOF_QUARANTINE_TAG_URN",
+        "urn:li:tag:LineageProofQuarantined",
+    )
     mutation_enabled: bool = os.getenv("TOOLS_IS_MUTATION_ENABLED", "true").lower() in {
         "1",
         "true",

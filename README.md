@@ -1,8 +1,10 @@
 # LineageProof
 
-LineageProof is a multi-agent data incident circuit breaker powered by DataHub. It combines deterministic SQL evidence with DataHub's metadata graph, then forces an Investigator, Skeptic, and Arbiter into an adversarial verification loop. After a human approves the result, LineageProof writes a durable analysis document back to DataHub through the official MCP server.
+[![Tests](https://github.com/Abhinav-Kakaraparthi/LineageProof/actions/workflows/tests.yml/badge.svg)](https://github.com/Abhinav-Kakaraparthi/LineageProof/actions/workflows/tests.yml)
 
-The demo answers a practical question: **when a source table is corrupted, which downstream branch must stop and which branch can safely keep running?**
+LineageProof is a multi-agent data incident circuit breaker powered by DataHub. It combines deterministic SQL evidence with DataHub's metadata graph, then forces an Investigator, Skeptic, and Arbiter into an adversarial verification loop. After explicit human approval, LineageProof takes a real governance action through the official DataHub MCP Server: it quarantines the affected catalog asset with a tag and saves the evidence as a linked DataHub document.
+
+The demo answers a practical question: **when a source table is corrupted, which downstream branch must be quarantined and which branch can safely keep running?**
 
 ## Why DataHub matters
 
@@ -12,10 +14,11 @@ LineageProof does not treat DataHub as a search box. It uses the official MCP se
 2. Read the affected entity, ownership, tags, and glossary terms.
 3. Traverse upstream lineage up to three hops.
 4. Compare affected and protected branch schemas with `list_schema_fields`.
-5. Link the evidence to the exact affected asset.
-6. Write the human-approved verification back as a DataHub document.
+5. Prove the narrowest safe action from lineage and field-level scope.
+6. Apply `LineageProofQuarantined` with the MCP `add_tags` mutation only when scope is proven.
+7. Persist the human-approved evidence with the MCP `save_document` mutation.
 
-That final writeback makes the decision durable context for the next person or agent.
+The tag is durable, machine-readable context that future humans, agents, CI gates, or orchestrators can enforce. INCONCLUSIVE results are documented but never quarantined.
 
 ## Truth protocol
 
@@ -36,8 +39,8 @@ flowchart TD
     D --> E["Skeptic challenge"]
     E --> F["Arbiter decision"]
     F --> G{"Human approval"}
-    G -->|Approved| H["DataHub document writeback"]
-    G -->|Rejected| I["No mutation"]
+    G -->|Verified| H["MCP quarantine tag + document"]
+    G -->|Inconclusive| I["Document only; no quarantine"]
 ```
 
 ## Demo dataset
@@ -57,9 +60,14 @@ The main demo produced a verified result from the committed sample database:
 - DataHub lineage traced `raw_patients -> staging_patients -> mart_billing`.
 - DataHub schemas proved `billing_amount` exists in `mart_billing` but not `mart_demographics`.
 - The Arbiter selected `HALT_AFFECTED_BRANCH` with **98.1%** deterministic confidence.
-- Human-approved `save_document` writeback persisted the analysis and linked it to `mart_billing`.
+- Human-approved MCP `add_tags` quarantined `mart_billing` while leaving `mart_demographics` available.
+- MCP `save_document` persisted the evidence and linked it to `mart_billing`.
 
 See [`examples/sample-investigation.json`](examples/sample-investigation.json) for a machine-readable sample.
+
+## Action semantics
+
+`HALT_AFFECTED_BRANCH` means **quarantine this DataHub catalog asset**, not “edit or delete patient rows.” LineageProof intentionally keeps the source database read-only. The quarantine tag can be consumed by an Airflow sensor, deployment gate, CI policy, or another agent to block execution. The included MVP demonstrates the complete decision and durable DataHub mutation loop; it does not directly pause an external scheduler.
 
 ## Prerequisites
 
@@ -114,7 +122,13 @@ Generate a local personal access token under **Settings -> Access Tokens**.
 cp .env.example .env
 ```
 
-Set `DATAHUB_GMS_TOKEN` and the absolute `HEALTHCARE_DB_PATH` in `.env`. The `.env` file is gitignored.
+Set `DATAHUB_GMS_TOKEN` and the absolute `HEALTHCARE_DB_PATH` in `.env`. The `.env` file is gitignored. Then create or update the one tag that the MCP action references:
+
+```bash
+python scripts/ensure_quarantine_tag.py
+```
+
+This setup operation is idempotent. Runtime quarantine still occurs through the official MCP `add_tags` tool after human approval.
 
 Verify all three dependencies:
 
@@ -128,21 +142,25 @@ python scripts/diagnose.py
 streamlit run app.py
 ```
 
-Open <http://localhost:8501>, choose an incident, and run the adversarial verification. Review the generated document and approve writeback. The new document appears in DataHub under **Documents** and is linked to the affected dataset.
+Open <http://localhost:8501>, choose an incident, and run the adversarial verification. For a VERIFIED result, approve the quarantine-and-document action. For an INCONCLUSIVE result, the UI permits document writeback only and clearly blocks quarantine.
 
 ## Safety design
 
-- SQLite is opened with `mode=ro`.
+- SQLite is opened with `mode=ro`; patient records are never modified.
 - Final confidence is deterministic and reproducible.
-- Mutation tools are enabled at the server, but the application exposes only `save_document`.
-- Writeback requires an explicit checkbox and button click.
+- VERIFIED + `HALT_AFFECTED_BRANCH` + nonzero violations are all required before tagging.
+- INCONCLUSIVE and REJECTED results cannot receive the quarantine tag.
+- The application exposes only the MCP `add_tags` and `save_document` mutations.
+- Both actions require an explicit checkbox and button click.
 - Tokens stay in `.env` and are never logged.
 
 ## Tests
 
 ```bash
-pytest
+python -m pytest -q
 ```
+
+GitHub Actions runs the same suite on every push and pull request.
 
 ## License
 

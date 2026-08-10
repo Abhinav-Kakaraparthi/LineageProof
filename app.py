@@ -13,7 +13,12 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from lineageproof.config import Settings  # noqa: E402
 from lineageproof.models import VerificationResult  # noqa: E402
-from lineageproof.orchestrator import investigate, verification_markdown, writeback  # noqa: E402
+from lineageproof.orchestrator import (  # noqa: E402
+    investigate,
+    quarantine_allowed,
+    verification_markdown,
+    writeback,
+)
 from lineageproof.scenarios import SCENARIOS  # noqa: E402
 
 
@@ -79,7 +84,10 @@ with st.sidebar:
     st.write("🟢 DataHub MCP" if datahub_ok and not errors else "🟠 DataHub MCP")
     st.write("🟢 Gemma 3 / Ollama" if ollama_ok else "🔴 Gemma 3 / Ollama")
     st.divider()
-    st.caption("MCP writeback requires explicit human approval. Source rows are always read-only.")
+    st.caption(
+        "Quarantine and document writeback require explicit human approval. "
+        "Source rows are always read-only."
+    )
 
 st.markdown(
     """
@@ -87,7 +95,8 @@ st.markdown(
       <div class="lp-kicker">DATAHUB CONTEXT × ADVERSARIAL VERIFICATION</div>
       <div class="lp-title">LineageProof</div>
       <div class="lp-subtitle">A multi-agent circuit breaker that proves which downstream branch is unsafe,
-      protects unaffected data products, and writes the verified decision back to DataHub.</div>
+      protects unaffected data products, takes the narrowest safe governance action, and writes the verified
+      evidence back to DataHub.</div>
     </div>
     """,
     unsafe_allow_html=True,
@@ -103,7 +112,7 @@ for column, number, title, text in zip(
         "Collect SQL facts and DataHub context.",
         "Investigator and Skeptic attack the claim.",
         "Arbiter selects the narrowest safe action.",
-        "Human approves durable MCP writeback.",
+        "Human approves quarantine and durable MCP evidence.",
     ],
 ):
     column.markdown(
@@ -141,6 +150,7 @@ if st.button("Run adversarial verification", type="primary", width="stretch"):
 
 if payload := st.session_state.get("result"):
     result = VerificationResult.model_validate(payload)
+    can_quarantine = quarantine_allowed(result)
     st.markdown("---")
     st.markdown(f"### {result.axiom_id} · {result.title}")
     st.markdown(f'<span class="lp-status">{result.status}</span>', unsafe_allow_html=True)
@@ -149,10 +159,10 @@ if payload := st.session_state.get("result"):
     m1.metric("Confidence", f"{result.confidence:.1%}")
     m2.metric("Affected rows", f"{result.sql_evidence.affected_rows:,}")
     if result.decision == "HALT_AFFECTED_BRANCH":
-        m3.metric("Halt", result.affected_asset)
+        m3.metric("Quarantine", result.affected_asset)
         m4.metric("Keep running", result.protected_asset)
     else:
-        m3.metric("Action", "No automatic halt")
+        m3.metric("Action", "No quarantine")
         m4.metric("Reason", "Scope not proven")
 
     st.markdown("### Agent collision")
@@ -176,19 +186,47 @@ if payload := st.session_state.get("result"):
         st.markdown(verification_markdown(result))
 
     st.markdown("### Human approval gate")
-    approved = st.checkbox(
-        "I approve saving this verified analysis to DataHub as a document linked to the affected asset."
-    )
+    if can_quarantine:
+        st.info(
+            f"Approved action: add the quarantine tag to `{result.affected_asset}`, "
+            f"leave `{result.protected_asset}` running, and save the evidence document."
+        )
+        approval_text = (
+            "I approve quarantining the affected DataHub asset and saving the verified "
+            "analysis through MCP."
+        )
+        button_text = "Quarantine affected asset and save verification"
+    else:
+        st.warning(
+            "Selective scope was not proven. LineageProof will not apply a quarantine "
+            "tag; it can only preserve the investigation document."
+        )
+        approval_text = (
+            "I approve saving this investigation to DataHub without applying a quarantine tag."
+        )
+        button_text = "Save investigation without quarantine"
+
+    approved = st.checkbox(approval_text)
     if st.button(
-        "Write verified result back through MCP",
+        button_text,
         type="primary",
         disabled=not approved,
         width="stretch",
     ):
         try:
-            with st.spinner("Writing through DataHub MCP…"):
+            with st.spinner("Applying the approved action through DataHub MCP…"):
                 response = asyncio.run(writeback(result, settings))
-            st.success("Writeback complete. The next human or agent can inherit this decision.")
+            if response.get("quarantine_applied"):
+                st.success(
+                    f"Action complete: `{result.affected_asset}` is quarantined, "
+                    f"`{result.protected_asset}` remains available, and the evidence "
+                    "document is saved in DataHub."
+                )
+            else:
+                st.success(
+                    "Investigation saved. No quarantine tag was applied because the "
+                    "selective impact boundary was not proven."
+                )
             st.json(response)
         except Exception as exc:
             st.exception(exc)
