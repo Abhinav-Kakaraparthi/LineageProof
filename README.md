@@ -2,25 +2,26 @@
 
 [![Tests](https://github.com/Abhinav-Kakaraparthi/LineageProof/actions/workflows/tests.yml/badge.svg)](https://github.com/Abhinav-Kakaraparthi/LineageProof/actions/workflows/tests.yml)
 
-LineageProof is a multi-agent data incident circuit breaker powered by DataHub. It combines deterministic SQL evidence with DataHub's metadata graph, then forces an Investigator, Skeptic, and Arbiter into an adversarial verification loop. After explicit human approval, LineageProof takes a real governance action through the official DataHub MCP Server: it quarantines the affected catalog asset with a tag and saves the evidence as a linked DataHub document.
+LineageProof is a multi-agent data incident circuit breaker powered by DataHub. It combines deterministic SQL evidence with DataHub's metadata graph, then forces an Investigator, Skeptic, and Arbiter into an adversarial verification loop. After explicit human approval, LineageProof takes a real governance action through the official DataHub MCP Server: it quarantines the affected catalog asset with a tag and saves the evidence as a linked DataHub document. An Airflow enforcement adapter reads that tag before execution and blocks only the quarantined branch.
 
-The demo answers a practical question: **when a source table is corrupted, which downstream branch must be quarantined and which branch can safely keep running?**
+The demo answers a practical question: **when a source table is corrupted, which downstream branch must be stopped and which branch can safely keep running?**
 
 ## Why DataHub matters
 
-LineageProof does not treat DataHub as a search box. It uses the official MCP server to:
+LineageProof does not treat DataHub as a search box. It uses DataHub to:
 
-1. Search the catalog.
+1. Search the catalog through the official MCP server.
 2. Read the affected entity, ownership, tags, and glossary terms.
 3. Traverse upstream lineage up to three hops.
 4. Compare affected and protected branch schemas with `list_schema_fields`.
 5. Prove the narrowest safe action from lineage and field-level scope.
-6. Apply `LineageProofQuarantined` with the MCP `add_tags` mutation only when scope is proven.
-7. Persist the human-approved evidence with the MCP `save_document` mutation.
+6. Apply `LineageProofQuarantined` with MCP `add_tags` only when scope is proven.
+7. Persist the human-approved evidence with MCP `save_document`.
+8. Re-read the durable tag with DataHub's Python SDK before an Airflow branch runs.
 
-The tag is durable, machine-readable context that future humans, agents, CI gates, or orchestrators can enforce. INCONCLUSIVE results are documented but never quarantined.
+INCONCLUSIVE results are documented but never quarantined. Airflow fails closed if it cannot verify DataHub's current state.
 
-## Truth protocol
+## Truth and enforcement protocol
 
 Every result is a named, versioned, falsifiable claim:
 
@@ -28,19 +29,17 @@ Every result is a named, versioned, falsifiable claim:
 - **Collide:** Investigator and Skeptic argue from opposing positions.
 - **Converge:** Arbiter chooses the narrowest safe action.
 - **Validate:** deterministic confidence scoring plus a human approval gate.
+- **Enforce:** Airflow consumes the approved DataHub quarantine state at task runtime.
 
 The LLM never calculates the final confidence score and never receives direct write authority.
 
 ```mermaid
 flowchart TD
-    A["SQLite violation evidence"] --> D["Investigator"]
-    B["DataHub lineage"] --> D
-    C["DataHub schema boundary"] --> D
-    D --> E["Skeptic challenge"]
-    E --> F["Arbiter decision"]
-    F --> G{"Human approval"}
-    G -->|Verified| H["MCP quarantine tag + document"]
-    G -->|Inconclusive| I["Document only; no quarantine"]
+    A["SQL + DataHub evidence"] --> B["Adversarial agents"]
+    B --> C{"Human approval"}
+    C -->|Verified| D["MCP tag + document"]
+    D --> E["Airflow runtime gate"]
+    C -->|Inconclusive| F["Document only"]
 ```
 
 ## Demo dataset
@@ -60,14 +59,20 @@ The main demo produced a verified result from the committed sample database:
 - DataHub lineage traced `raw_patients -> staging_patients -> mart_billing`.
 - DataHub schemas proved `billing_amount` exists in `mart_billing` but not `mart_demographics`.
 - The Arbiter selected `HALT_AFFECTED_BRANCH` with **98.1%** deterministic confidence.
-- Human-approved MCP `add_tags` quarantined `mart_billing` while leaving `mart_demographics` available.
+- Human-approved MCP `add_tags` quarantined `mart_billing` while leaving `mart_demographics` untagged.
 - MCP `save_document` persisted the evidence and linked it to `mart_billing`.
+- The runtime gate blocked `mart_billing` and allowed `mart_demographics` to continue.
 
-See [`examples/sample-investigation.json`](examples/sample-investigation.json) for a machine-readable sample.
+See [`examples/sample-investigation.json`](examples/sample-investigation.json) for a machine-readable investigation.
 
 ## Action semantics
 
-`HALT_AFFECTED_BRANCH` means **quarantine this DataHub catalog asset**, not “edit or delete patient rows.” LineageProof intentionally keeps the source database read-only. The quarantine tag can be consumed by an Airflow sensor, deployment gate, CI policy, or another agent to block execution. The included MVP demonstrates the complete decision and durable DataHub mutation loop; it does not directly pause an external scheduler.
+`HALT_AFFECTED_BRANCH` has two explicit effects:
+
+1. LineageProof applies a machine-readable quarantine tag to the proven affected DataHub asset after human approval.
+2. Airflow DAGs that include `airflow_quarantine_gate` read that tag immediately before branch execution and raise `AirflowException` when it is present.
+
+This does not edit or delete patient rows, and it does not modify unrelated DAGs. Enforcement is opt-in per protected Airflow branch by placing the gate directly upstream of that branch.
 
 ## Prerequisites
 
@@ -76,7 +81,8 @@ See [`examples/sample-investigation.json`](examples/sample-investigation.json) f
 - Python 3.11 or 3.12
 - Ollama with `gemma3:latest`
 - DataHub Core 1.7.0
-- DataHub MCP Server 0.5.3 (installed automatically through `uvx`)
+- DataHub MCP Server 0.5.3, installed automatically through `uvx`
+- Apache Airflow only when running the example DAG; the local gate demo does not require it
 
 ## 1. Start DataHub Core
 
@@ -128,15 +134,15 @@ Set `DATAHUB_GMS_TOKEN` and the absolute `HEALTHCARE_DB_PATH` in `.env`. The `.e
 python scripts/ensure_quarantine_tag.py
 ```
 
-This setup operation is idempotent. Runtime quarantine still occurs through the official MCP `add_tags` tool after human approval.
+This setup operation is idempotent. Runtime quarantine still occurs through MCP `add_tags` after human approval.
 
-Verify all three dependencies:
+Verify the dependencies:
 
 ```bash
 python scripts/diagnose.py
 ```
 
-## 5. Run
+## 5. Run LineageProof
 
 ```bash
 streamlit run app.py
@@ -144,15 +150,49 @@ streamlit run app.py
 
 Open <http://localhost:8501>, choose an incident, and run the adversarial verification. For a VERIFIED result, approve the quarantine-and-document action. For an INCONCLUSIVE result, the UI permits document writeback only and clearly blocks quarantine.
 
+## 6. Prove selective scheduler enforcement
+
+After the main demo has quarantined `mart_billing`, run:
+
+```bash
+python scripts/demo_airflow_gate.py
+```
+
+Expected result:
+
+```text
+BLOCKED mart_billing: ... LineageProofQuarantined is present
+ALLOWED mart_demographics: quarantine tag is absent
+Selective Airflow enforcement proven
+```
+
+The script uses the same read-only DataHub tag check as the Airflow adapter. It makes no metadata or source-data mutations.
+
+## 7. Use the gate in Airflow
+
+Install this project in the Airflow worker environment, provide `DATAHUB_GMS_URL`, `DATAHUB_GMS_TOKEN`, and `LINEAGEPROOF_QUARANTINE_TAG_URN`, then copy [`examples/airflow/lineageproof_quarantine_gate_dag.py`](examples/airflow/lineageproof_quarantine_gate_dag.py) into the Airflow DAGs folder.
+
+The example creates two independent paths:
+
+| Airflow path | DataHub state | Result |
+|---|---|---|
+| `gate_mart_billing -> build_mart_billing` | Quarantine tag present | Gate raises `AirflowException`; billing build is blocked |
+| `gate_mart_demographics -> build_mart_demographics` | Quarantine tag absent | Gate succeeds; demographics build runs |
+
+If Airflow runs in Docker while DataHub runs on the host, set `DATAHUB_GMS_URL` to the address reachable from the Airflow worker, such as `http://host.docker.internal:8080` on Docker Desktop.
+
 ## Safety design
 
 - SQLite is opened with `mode=ro`; patient records are never modified.
 - Final confidence is deterministic and reproducible.
 - VERIFIED + `HALT_AFFECTED_BRANCH` + nonzero violations are all required before tagging.
 - INCONCLUSIVE and REJECTED results cannot receive the quarantine tag.
-- The application exposes only the MCP `add_tags` and `save_document` mutations.
-- Both actions require an explicit checkbox and button click.
-- Tokens stay in `.env` and are never logged.
+- The application exposes only MCP `add_tags` and `save_document` mutations.
+- Both mutations require an explicit checkbox and button click.
+- The Airflow adapter performs read-only tag retrieval through DataHub's Python SDK.
+- A quarantined asset raises `AirflowException`; the protected branch is checked independently.
+- If DataHub cannot be checked, the gate fails closed instead of silently bypassing quarantine.
+- Tokens stay in environment configuration and are never logged.
 
 ## Tests
 
@@ -160,7 +200,7 @@ Open <http://localhost:8501>, choose an incident, and run the adversarial verifi
 python -m pytest -q
 ```
 
-GitHub Actions runs the same suite on every push and pull request.
+Tests cover quarantine eligibility, MCP writeback, read-only gate decisions, Airflow exception conversion, unavailable-DataHub fail-closed behavior, and selective two-branch enforcement. GitHub Actions runs the suite on every push and pull request.
 
 ## License
 
